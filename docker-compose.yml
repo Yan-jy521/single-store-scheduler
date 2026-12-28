@@ -1,0 +1,86 @@
+services:
+  db:
+    image: ${MYSQL_IMAGE:-mysql:8.4}
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-scheduler}
+      MYSQL_USER: ${MYSQL_USER:-scheduler}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-scheduler}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-scheduler}:${MYSQL_PASSWORD:-scheduler}@db:3306/${MYSQL_DATABASE:-scheduler}?charset=utf8mb4
+      TEST_DATABASE_URL: mysql+pymysql://${MYSQL_USER:-scheduler}:${MYSQL_PASSWORD:-scheduler}@db:3306/${MYSQL_TEST_DATABASE:-scheduler_test}?charset=utf8mb4
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      REQUIRE_INVITE: ${REQUIRE_INVITE:-false}
+      FONT_PATH: /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+    depends_on:
+      db:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head &&
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+      --no-access-log --proxy-headers --forwarded-allow-ips=*"
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ${FRONTEND_DOCKERFILE:-Dockerfile}
+      target: runtime
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:22-alpine}
+        NGINX_IMAGE: ${NGINX_IMAGE:-nginx:1.27-alpine}
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    restart: unless-stopped
+
+  frontend-test:
+    profiles: ["test"]
+    build:
+      context: ./frontend
+      dockerfile: ${FRONTEND_TEST_DOCKERFILE:-Dockerfile}
+      target: build
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:22-alpine}
+    working_dir: /app
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+    command: ["npm", "run", "test:unit", "--", "--run"]
+
+  e2e:
+    profiles: ["test"]
+    build:
+      context: ./e2e
+    environment:
+      E2E_BASE_URL: http://frontend:80
+      E2E_INVITE_CODE: ${E2E_INVITE_CODE:-}
+      E2E_INVITE_CODE_TWO: ${E2E_INVITE_CODE_TWO:-}
+      E2E_INVITE_CODE_THREE: ${E2E_INVITE_CODE_THREE:-}
+      E2E_PASSWORD: ${E2E_PASSWORD:-E2eStrongPass123!}
+      E2E_USE_SYSTEM_CHROME: "false"
+    depends_on:
+      - frontend
+
+volumes:
+  mysql_data:
+  frontend_node_modules:
